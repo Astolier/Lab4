@@ -1,0 +1,11 @@
+# Qt Creator / 构建产物
+build*/
+.build/
+*.user
+*.user.*
+*.pro.autosave
+*.o
+*.obj
+moc_*
+Makefile*
+.qmake.stash
