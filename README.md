@@ -1,7 +1,13 @@
 # 实验5：共享桌面聊天室（Qt 5.12 / C++）
 
-按实验视频 part2～part8 的顺序实现：先是界面设计，然后是槽函数、服务器端通讯、
-客户端通讯、JSON 解析、用户列表，最后是客户端退出与多客户端用户列表的修正。
+基于 Qt 网络模块与信号槽机制实现的 C/S 架构多人在线聊天室，包含服务器端与客户端两个子工程。
+
+## 实验内容
+
+- 用 Qt Designer 设计服务器端（启动/停止按钮 + 服务器日志）和客户端（登录页 + 聊天页）界面；
+- 用 `QTcpServer` / `QTcpSocket` 实现服务器与多客户端之间的 TCP 通讯；
+- 用 `QDataStream` 成帧 + JSON 序列化定义应用层协议；
+- 用信号槽实现连接、登录、聊天消息广播、用户上下线通知与用户列表同步。
 
 ## 工程结构
 
@@ -16,55 +22,37 @@ ChatClient/
     chatclient.*          # 封装 QTcpSocket：连接、收包、发 JSON
 ```
 
-## 运行方法
+## 基本原理
 
-1. 用 Qt Creator 打开 `lab5.pro`（或分别打开 `ChatServer/ChatServer.pro`、
-   `ChatClient/ChatClient.pro`），两个子工程都构建一遍。
-2. 先运行 **ChatServer**（服务器端窗口）：
-   - 窗口主体是一个「服务器日志」文本框，右下角有「启动服务器」按钮；
-   - 点「启动服务器」，按钮变成「停止服务器」，日志出现 `服务器已经启动`，
-     表示已在 `1967` 端口监听；之后再点一次就停止。
-3. 再运行 **ChatClient**（客户端窗口），进入标题为「温庆华的聊天室」的登录页：
-   - 「服务器地址」默认已是 `127.0.0.1`（本机服务器；连别的机器就填对方 IP）；
-   - 「昵　　称」填一个名字（如 `张三`），点「登录聊天室」；
-   - 连接成功后自动切到聊天页：左侧用户列表里自己显示为 `张三*`，右侧是聊天记录。
-4. 开**第二个 ChatClient**（列表须是不同昵称，如 `李四`）登录：
-   - 注意：Qt Creator 里对同一个工程再点「运行」会**先停掉上一个实例**（所以不能靠它多开）；
-   - 直接双击 `lab5` 目录下的 `run_client.bat`，**每双击一次就开一个客户端窗口**（脚本会自动把 `D:\Qt\5.12.11\mingw73_64\bin` 加进 PATH 再启动构建目录里的 exe）；服务器同理可用 `run_server.bat`；
-   - 新人登录后，老用户的用户列表自动多出对方，新用户则收到完整在线列表；
-   - 任一人在底部输入框打字后点「发送」（或回车），所有人（包括发送者自己）
-     的聊天记录都会出现 `昵称 : 消息内容`。
-5. 点聊天页右下角的「退出」回到登录页，断开连接；服务器日志打印
-   `xxx disconnected`，其他客户端列表自动移除该用户，该昵称可再次使用。
-6. 重复登录同一个昵称会被服务器拒绝并提示「昵称已被占用，请换一个昵称」，
-   客户端弹窗后退回登录页。
-7. 关掉服务器窗口（或点「停止服务器」）会使客户端弹出「与服务器的连接已断开」
-   并退回登录页。
+### 1. TCP 连接与多客户端
 
-## 通讯协议
+- 服务器端 `ChatServer` 继承 `QTcpServer`，监听固定端口 `1967`（`QHostAddress::Any`）；
+- 重写 `incomingConnection(qintptr socketDescriptor)`，为每个新连接创建一个 `ServerWorker`
+  对象（内部包装一个 `QTcpSocket`），并加入 `m_clients` 集合；
+- 客户端 `ChatClient` 封装 `QTcpSocket`，连接、断开、可读等状态通过 Qt 信号通知
+  `MainWindow`，由槽函数更新界面。
 
-`QTcpSocket` + `QDataStream`（`Qt_5_12`）成帧，每帧是一个长度前缀的 `QByteArray`，
-内容为 UTF-8 的 JSON 文本。
+### 2. 数据成帧与 JSON 协议
+
+- 直接发 JSON 文本无法区分消息边界，因此用 `QDataStream` 写 `QByteArray`：先写 4 字节长度
+  前缀，再写 UTF-8 的 JSON 文本；
+- 接收端 `startTransaction()` / `commitTransaction()` 读取，没有收全就回滚等待下次
+  `readyRead`；
+- JSON 文本用 `QJsonDocument` / `QJsonObject` 解析和构造，`type` 字段区分消息类型：
 
 | type | 方向 | 字段 | 说明 |
 |---|---|---|---|
-| `login` | C→S | `text`（昵称） | 连接建立后立即发送 |
+| `login` | C→S | `text`（昵称） | 连接建立后发送昵称 |
 | `newuser` | S→其他 C | `username` | 有新人登录时广播 |
-| `userlist` | S→新登录者 | `userlist`（数组，自己带 `*`） | 登录成功后下发全量在线列表 |
-| `message` | C→S→全 C | `text`、`sender` | 聊天消息，由服务器补 `sender` 后广播 |
+| `userlist` | S→登录者 | `userlist`（数组，自己带 `*`） | 登录成功后下发全量在线列表 |
+| `message` | C→S→全 C | `text`、`sender` | 聊天消息，服务器补 `sender` 后广播 |
 | `userdisconnected` | S→全 C | `username` | 有人断开连接时广播 |
-| `loginerror` | S→登录者 | `text` | 昵称已被占用时拒绝登录（扩展） |
+| `loginerror` | S→登录者 | `text` | 昵称被占用时拒绝登录 |
 
-服务器端口固定 `1967`（`QHostAddress::Any`）。
+### 3. 界面与信号槽
 
-## 与视频实现的少量差异 / 补充
-
-- `ChatServer::broadcast(message, exclude)` 真正跳过 `exclude`：`newuser` 用
-  `exclude = sender` 不把自己重复加进列表；聊天 `message` 用 `exclude = nullptr`
-  广播给所有人（含发送者本人，视频里发送者也要看到自己的消息）。
-- `userlist` 里跳过还没登录（用户名为空）的连接，避免出现空名字。
-- **昵称唯一性检查**：登录时若昵称已被别人占用，服务器回 `loginerror`，
-  客户端弹提示并留在登录页（视频 part8 结尾留的扩展题）。
-- 客户端连接失败时会弹提示，退出时正常断开不弹「连接已断开」。
-- 客户端退出时清空用户列表、聊天记录与「当前用户」显示，避免下次登录残留。
-- 连接成功后进入聊天页会显示「当前用户：昵称」，方便确认当前身份。
+- 客户端用 `QStackedWidget` 管理「登录页 / 聊天页」：连接成功后切到聊天页，退出后切回登录页；
+- 聊天页左侧 `QListWidget` 显示在线用户（自己带 `*`），右侧 `QTextEdit` 显示聊天记录，
+  底部输入框配合「发送」按钮发出消息；
+- 服务器窗口的 `QPlainTextEdit` 实时追加日志（连接、登录、收发 JSON、断开等）；
+- 所有界面操作与网络事件都通过 `connect()` 绑定的信号槽完成，避免阻塞主线程。

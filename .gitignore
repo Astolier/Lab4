@@ -9,3 +9,6 @@ build*/
 moc_*
 Makefile*
 .qmake.stash
+
+run_client.bat
+run_server.bat
